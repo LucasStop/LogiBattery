@@ -44,9 +44,11 @@ enum MenuBarBatteryIcon {
 
         let fraction = CGFloat(min(max(style.percent ?? 0, 0), 100)) / 100.0
         let fillColor = resolvedFillColor(for: style)
-        let trackColor: NSColor = style.usesColor
-            ? NSColor.gray.withAlphaComponent(0.42)
-            : NSColor.black.withAlphaComponent(0.38)
+        // Dígito preto (Pouca Energia) precisa de trilha clara; sobre cinza escuro ele some.
+        let darkLabel = style.usesColor && labelColor(for: style) == .black
+        let trackColor: NSColor = darkLabel
+            ? NSColor(white: 0.66, alpha: 1)
+            : (style.usesColor ? NSColor.gray.withAlphaComponent(0.42) : NSColor.black.withAlphaComponent(0.38))
 
         // Trilha de fundo do corpo
         trackColor.setFill()
