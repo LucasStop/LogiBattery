@@ -2,6 +2,12 @@
 
 Formato [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), em português, uma seção por versão publicada (ADR 0007). Cada PR `feat` ou `fix` traz a própria seção, com o que mudou e por quê; os demais tipos não entram. Seções: Adicionado, Alterado, Corrigido, Removido.
 
+## 0.6.1 - 2026-11-28
+
+### Corrigido
+
+- Ícone da barra de menus em Pouca Energia: com pouca carga o amarelo ocupa pouco do corpo e o número preto ficava sobre a trilha cinza escura, invisível numa barra escura. A trilha agora é cinza claro sempre que o dígito é preto, então o número se lê em qualquer nível (#162).
+
 ## 0.6.0 - 2026-11-28
 
 ### Adicionado
