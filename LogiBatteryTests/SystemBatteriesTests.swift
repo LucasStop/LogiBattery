@@ -71,6 +71,38 @@ final class SystemBatteriesTests: XCTestCase {
         XCTAssertEqual(levels, ["QCY MeloBuds Pro - Lucas": 100, "MX Master 3S": 85])
     }
 
+    /// JBL TWS expõe esquerdo/direito: vira dois lados e o percentual é o menor (#164).
+    func testTWSHeadsetWithBudsGetsSidesAndLowestPercent() throws {
+        let levels = BluetoothLevels(single: 50, left: 60, right: 45, caseLevel: 80)
+        let tws = try XCTUnwrap(SystemBatteries.bluetoothDevice(
+            name: "JBL TWS", major: 0x04, levels: levels.all, sides: levels.sides, now: now))
+        XCTAssertEqual(tws.percent, 45)
+        XCTAssertEqual(tws.sides?.map(\.side), [.left, .right, .case])
+    }
+
+    func testTWSWithOnlyOneBudReadingKeepsThatSide() throws {
+        let levels = BluetoothLevels(left: 60)
+        let tws = try XCTUnwrap(SystemBatteries.bluetoothDevice(
+            name: "JBL TWS", major: 0x04, levels: levels.all, sides: levels.sides, now: now))
+        XCTAssertEqual(tws.percent, 60)
+        XCTAssertEqual(tws.sides?.map(\.side), [.left])
+    }
+
+    func testHeadsetWithOnlySingleOrCaseLevelHasNoSides() throws {
+        XCTAssertTrue(BluetoothLevels(single: 50, caseLevel: 80).sides.isEmpty)
+        let levels = BluetoothLevels(single: 50)
+        let headset = try XCTUnwrap(SystemBatteries.bluetoothDevice(
+            name: "JBL FLEX", major: 0x04, levels: levels.all, sides: levels.sides, now: now))
+        XCTAssertEqual(headset.percent, 50)
+        XCTAssertNil(headset.sides)
+    }
+
+    func testParseBluetoothLevelsReadsSideColumnsAndOldFormat() {
+        let parsed = SystemBatteries.parseBluetoothLevels("JBL TWS\t50\t60\t45\t80\nFone\t42\n")
+        XCTAssertEqual(parsed["JBL TWS"], BluetoothLevels(single: 50, left: 60, right: 45, caseLevel: 80))
+        XCTAssertEqual(parsed["Fone"], BluetoothLevels(single: 42))
+    }
+
     func testHIDBluetoothKeyboardAndMouseFromIORegistry() throws {
         let keyboard = try XCTUnwrap(SystemBatteries.hidBluetoothDevice(properties: [
             "Transport": "Bluetooth Low Energy",

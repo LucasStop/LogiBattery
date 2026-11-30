@@ -2,6 +2,12 @@
 
 Formato [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), em português, uma seção por versão publicada (ADR 0007). Cada PR `feat` ou `fix` traz a própria seção, com o que mudou e por quê; os demais tipos não entram. Seções: Adicionado, Alterado, Corrigido, Removido.
 
+## 0.6.2 - 2026-11-30
+
+### Corrigido
+
+- Fone TWS que não é o QCY (por exemplo JBL) agora mostra esquerdo, direito e estojo quando o macOS expõe esses níveis, em vez de um anel único. O percentual é o lado mais fraco, como no QCY, então alertas, histórico e widget seguem iguais. Fones que o macOS só informa com um nível único, como o JBL TUNE230NC TWS, continuam em linha única (#164).
+
 ## 0.6.1 - 2026-11-28
 
 ### Corrigido
