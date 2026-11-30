@@ -3,6 +3,26 @@ import IOBluetooth
 import IOKit
 import IOKit.ps
 
+/// Níveis lidos das chaves KVC do `IOBluetoothDevice`; 0 é "sem dado".
+struct BluetoothLevels: Equatable {
+    var single = 0
+    var combined = 0
+    var left = 0
+    var right = 0
+    var caseLevel = 0
+
+    /// Ordem de preferência para o percentual de aparelho sem lados.
+    var all: [Int] { [single, combined, left, right].filter { $0 > 0 } }
+
+    /// Só existe com ao menos um lado do fone; o estojo sozinho não basta (ele não tem bateria "do fone").
+    var sides: [DeviceSide] {
+        guard left > 0 || right > 0 else { return [] }
+        return [(DeviceSide.Part.left, left), (.right, right), (.case, caseLevel)].compactMap { part, level in
+            level > 0 ? DeviceSide(side: part, percent: level, charging: false) : nil
+        }
+    }
+}
+
 /// Bateria que o próprio macOS já conhece: a do Mac (`IOPowerSources`) e a de qualquer periférico Bluetooth
 /// conectado que informe nível por `IORegistry` (`BatteryPercent`, GATT `0x180F` / Apple HID) ou `IOBluetooth` (#88).
 enum SystemBatteries {
@@ -42,14 +62,18 @@ enum SystemBatteries {
     }
 
     /// Aparelho pareado e conectado via `IOBluetoothDevice` (áudio ou periférico com nível nas chaves KVC, #88).
+    /// Com `sides` (fone TWS que expõe esquerdo/direito), `percent` é o menor lado, como no QCY (`Device.percent`).
     static func bluetoothDevice(name: String, major: UInt32, minor: UInt32 = 0,
-                                levels: [Int], now: Date) -> Device? {
+                                levels: [Int], sides: [DeviceSide] = [], now: Date) -> Device? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard DeviceIdentity.isPrintable(trimmed) else { return nil }
-        let percent = levels.first(where: { $0 > 0 })
+        let lowestBud = sides.filter { $0.side != .case }.map(\.percent).min()
+        let percent = lowestBud ?? levels.first(where: { $0 > 0 })
         if major == UInt32(kBluetoothDeviceClassMajorAudio) {
-            return Device(id: "bt-audio-\(trimmed)", name: trimmed, kind: .headphones, percent: percent,
-                          chargeState: .unknown, path: .bluetooth, readAt: now)
+            var device = Device(id: "bt-audio-\(trimmed)", name: trimmed, kind: .headphones, percent: percent,
+                                chargeState: .unknown, path: .bluetooth, readAt: now)
+            if lowestBud != nil { device.sides = sides }
+            return device
         }
         guard let percent else { return nil }
         let kind = kindFromBluetoothClass(major: major, minor: minor, name: trimmed)
@@ -144,18 +168,19 @@ enum SystemBatteries {
     // some da lista. Trocar por API pública quando a Apple abrir uma.
     @MainActor
     private static func pairedBluetooth(now: Date) async -> [Device] {
-        var fresh: [String: Int]?
+        var fresh: [String: BluetoothLevels]?
         var devices: [Device] = []
         for case let device as IOBluetoothDevice in IOBluetoothDevice.pairedDevices() ?? [] where device.isConnected() {
             let name = device.name ?? "Bluetooth"
             var levels = kvcLevels(of: device)
-            if levels.isEmpty, device.deviceClassMajor == kBluetoothDeviceClassMajorAudio {
+            if levels.all.isEmpty, device.deviceClassMajor == kBluetoothDeviceClassMajorAudio {
                 // Depois de reconectar, o processo em execução fica com nível 0 para sempre (#107).
                 if fresh == nil { fresh = await levelsFromNewProcess() }
-                levels = fresh?[name].map { [$0] } ?? []
+                levels = fresh?[name] ?? levels
             }
             if let paired = bluetoothDevice(name: name, major: UInt32(device.deviceClassMajor),
-                                            minor: UInt32(device.deviceClassMinor), levels: levels, now: now) {
+                                            minor: UInt32(device.deviceClassMinor), levels: levels.all,
+                                            sides: levels.sides, now: now) {
                 devices.append(paired)
             }
         }
@@ -163,40 +188,49 @@ enum SystemBatteries {
     }
 
     @MainActor
-    private static func kvcLevels(of device: IOBluetoothDevice) -> [Int] {
+    private static func kvcLevels(of device: IOBluetoothDevice) -> BluetoothLevels {
         func level(_ key: String) -> Int {
             guard device.responds(to: NSSelectorFromString(key)) else { return 0 }
             return device.value(forKey: key) as? Int ?? 0
         }
-        return [level("batteryPercentSingle"), level("batteryPercentCombined"),
-                level("batteryPercentLeft"), level("batteryPercentRight")].filter { $0 > 0 }
+        return BluetoothLevels(single: level("batteryPercentSingle"), combined: level("batteryPercentCombined"),
+                               left: level("batteryPercentLeft"), right: level("batteryPercentRight"),
+                               caseLevel: level("batteryPercentCase"))
     }
 
     /// Argumento do processo filho que só imprime os níveis e sai.
     static let levelsArgument = "--bluetooth-levels"
 
-    /// Modo filho: uma linha `nome<TAB>nível` por aparelho conectado com nível.
+    /// Modo filho: uma linha `nome<TAB>nível<TAB>esq<TAB>dir<TAB>estojo` por aparelho conectado com nível.
     @MainActor
     static func printLevels() {
         for case let device as IOBluetoothDevice in IOBluetoothDevice.pairedDevices() ?? [] where device.isConnected() {
-            guard let level = kvcLevels(of: device).first else { continue }
-            print("\(device.name ?? "Bluetooth")\t\(level)")
+            let levels = kvcLevels(of: device)
+            guard let level = levels.all.first else { continue }
+            print("\(device.name ?? "Bluetooth")\t\(level)\t\(levels.left)\t\(levels.right)\t\(levels.caseLevel)")
         }
     }
 
-    static func parseLevels(_ output: String) -> [String: Int] {
-        var result: [String: Int] = [:]
+    /// Aceita as linhas antigas `nome<TAB>nível` (colunas de lado ausentes viram 0).
+    static func parseBluetoothLevels(_ output: String) -> [String: BluetoothLevels] {
+        var result: [String: BluetoothLevels] = [:]
         for line in output.split(separator: "\n") {
-            let parts = line.split(separator: "\t", maxSplits: 1)
-            if parts.count == 2, let level = Int(parts[1]) { result[String(parts[0])] = level }
+            let parts = line.split(separator: "\t").map(String.init)
+            guard parts.count >= 2, let single = Int(parts[1]) else { continue }
+            func column(_ index: Int) -> Int { parts.count > index ? Int(parts[index]) ?? 0 : 0 }
+            result[parts[0]] = BluetoothLevels(single: single, left: column(2), right: column(3), caseLevel: column(4))
         }
         return result
     }
 
+    static func parseLevels(_ output: String) -> [String: Int] {
+        parseBluetoothLevels(output).compactMapValues { $0.all.first }
+    }
+
     /// Um processo novo abre uma sessão nova com o Bluetooth e lê o nível atual (ver `printLevels`).
-    private static func levelsFromNewProcess() async -> [String: Int] {
+    private static func levelsFromNewProcess() async -> [String: BluetoothLevels] {
         guard let executable = Bundle.main.executableURL else { return [:] }
-        return parseLevels(await runLevels(executable: executable, arguments: [levelsArgument], timeout: 5))
+        return parseBluetoothLevels(await runLevels(executable: executable, arguments: [levelsArgument], timeout: 5))
     }
 
     /// Roda o processo numa fila de fundo e devolve o que ele imprimiu; vazio se não abrir ou passar de `timeout`.
